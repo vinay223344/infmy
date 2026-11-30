@@ -1,0 +1,118 @@
+from fastapi import FastAPI, HTTPException, Depends
+from sqlalchemy.orm import Session
+from database import SessionLocal, engine
+from models import Base, Employee
+from schema import AttritionFeatures, AttritionPrediction
+from seed_db import seed_hr
+from swagger import *
+from attrition_prediction import (
+    AttritionDataProcessor,
+    AttritionModel,
+    FEATURE_COLUMNS,
+)
+
+app = FastAPI(title="Attrition Prediction Service",docs_url=None)
+app=mount_offline_swagger(app)
+# ensure tables exist
+Base.metadata.create_all(bind=engine)
+
+# seed DB automatically on startup (non-force) so predictions on stored
+# employees work out of the box.
+try:
+    seed_hr()
+except Exception as _:
+    # don't prevent service start on seed errors
+    pass
+
+
+# Holds the trained model + processor for the lifetime of the process.
+class ModelStore:
+    model: AttritionModel = None
+
+
+store = ModelStore()
+
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def get_model() -> AttritionModel:
+    if store.model is None:
+        raise HTTPException(status_code=503, detail="Model is not trained yet")
+    return store.model
+
+
+def train_model() -> AttritionModel:
+    """Train the logistic-regression model on the bundled synthetic dataset."""
+    processor = AttritionDataProcessor()
+    X, y = processor.prepare()
+
+    model = AttritionModel(test_size=0.2, random_state=1)
+    model.fit(X, y)
+    store.model = model
+    return model
+
+
+@app.on_event("startup")
+def startup_train():
+    try:
+        train_model()
+    except Exception as e:
+        print(f"[attrition] startup training failed: {e}")
+
+
+@app.get("/model/metrics")
+def model_metrics(model: AttritionModel = Depends(get_model)):
+    """Return training/evaluation metrics for the current model."""
+    return model.metrics
+
+
+@app.post("/model/retrain")
+def retrain():
+    """Retrain the model on the bundled dataset and return fresh metrics."""
+    try:
+        model = train_model()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Training failed: {e}")
+    return {"status": "retrained", "metrics": model.metrics}
+
+
+@app.post("/predict/", response_model=AttritionPrediction)
+def predict(features: AttritionFeatures, model: AttritionModel = Depends(get_model)):
+    """Predict attrition from raw HR features."""
+    label, probability = model.predict_new_employee(features.model_dump())
+    return AttritionPrediction(attrition=label, probability=probability)
+
+
+@app.post("/predict/employee/{employee_id}", response_model=AttritionPrediction)
+def predict_employee(
+    employee_id: int,
+    db: Session = Depends(get_db),
+    model: AttritionModel = Depends(get_model),
+):
+    """Predict attrition for an existing employee using stored HR features."""
+    employee = db.query(Employee).filter(Employee.id == employee_id).first()
+    if not employee:
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    features = {}
+    missing = []
+    for col in FEATURE_COLUMNS:
+        value = getattr(employee, col, None)
+        if value is None:
+            missing.append(col)
+        features[col] = value
+
+    if missing:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Employee is missing HR features required for prediction: {missing}",
+        )
+
+    label, probability = model.predict_new_employee(features)
+    return AttritionPrediction(attrition=label, probability=probability)
