@@ -1,0 +1,187 @@
+import os
+
+import pandas as pd
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score, roc_auc_score, classification_report
+
+# Absolute path to the bundled training dataset so the model can be trained
+# regardless of the current working directory (e.g. when imported by a service).
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_CSV_PATH = os.path.join(BASE_DIR, "synthetic_employees.csv")
+
+# HR features used to predict attrition. The identity columns
+# (first_name, last_name, dob) and the label (attrition) are excluded.
+FEATURE_COLUMNS = [
+    'years_at_company',
+    'monthly_income_k',
+    'num_projects',
+    'avg_weekly_hours',
+    'num_promotions',
+    'num_trainings',
+    'works_overtime',
+    'remote_worker',
+    'has_stock_options',
+    'high_travel',
+    'recent_manager_change',
+]
+TARGET_COLUMN = 'attrition'
+
+
+class AttritionDataProcessor:
+
+    def __init__(self, csv_path=DEFAULT_CSV_PATH):
+        self.csv_path = csv_path
+        self.df = None
+        self.X = None
+        self.y = None
+
+    def load_data(self):
+        self.df = pd.read_csv(self.csv_path)
+        self.df.info()
+        return self.df
+
+    def handle_missing_values(self):
+        # TODO: Handle missing values by filling mean value of that column
+        self.df.info()
+        cols=self.df.select_dtypes(include=["number"])
+        self.df[cols.columns]=cols.fillna(cols.mean())
+        self.df.info()
+        return self.df
+
+    def split_features_target(self):
+        self.X = self.df[FEATURE_COLUMNS].copy()
+        self.y = self.df[TARGET_COLUMN]
+        return self.X, self.y
+
+    def encode_categorical(self):
+        # TODO: Perform one-hot encoding 
+        self.X=pd.get_dummies(self.X)
+        print(self.X)
+        return self.X
+
+    def prepare(self):
+        self.load_data()
+        self.handle_missing_values()
+        self.split_features_target()
+        self.encode_categorical()
+        return self.X, self.y
+
+
+class AttritionModel:
+    def __init__(self, test_size=0.2, random_state=1):
+        self.test_size = test_size
+        self.random_state = random_state
+        self.scaler = StandardScaler()
+        self.clf = LogisticRegression(max_iter=1000)
+        self.feature_columns = None
+        self.metrics = {}
+        self.X_train = None
+        self.X_test = None
+        self.y_train = None
+        self.y_test = None
+
+    def split_data(self, X, y):
+        self.feature_columns = X.columns
+        # TODO: Split the data into train set and test set
+        self.X_train,self.X_test,self.y_train,self.y_test=train_test_split(X,y,test_size=self.test_size,random_state=self.random_state)
+        return self.X_train, self.X_test, self.y_train, self.y_test
+
+    def scale_features(self):
+        # TODO: Scale the features
+        self.X_train=self.scaler.fit_transform(self.X_train)
+        self.X_test=self.scaler.transform(self.X_test)
+        return self.X_train, self.X_test
+
+    def train(self):
+        # TODO: Train the model
+        self.clf.fit(self.X_train,self.y_train)
+        return
+
+    def evaluate(self):
+        y_pred_train = self.clf.predict(self.X_train)
+        y_pred_test = self.clf.predict(self.X_test)
+        y_proba_test = self.clf.predict_proba(self.X_test)[:, 1]
+
+        acc_train = accuracy_score(self.y_train, y_pred_train)
+        acc_test = accuracy_score(self.y_test, y_pred_test)
+        roc_auc_test = roc_auc_score(self.y_test, y_proba_test)
+
+        print(f"Training accuracy: {acc_train}")
+        print(f"Testing accuracy: {acc_test}")
+        print(f"Testing ROC AUC: {roc_auc_test}")
+        print(classification_report(self.y_test, y_pred_test))
+
+        self.metrics = {
+            "accuracy_train": float(acc_train),
+            "accuracy_test": float(acc_test),
+            "roc_auc_test": float(roc_auc_test),
+            "n_train": int(len(self.y_train)),
+            "n_test": int(len(self.y_test)),
+        }
+        return acc_train, acc_test, roc_auc_test
+
+    def fit(self, X, y):
+        self.split_data(X, y)
+        self.scale_features()
+        self.train()
+        self.evaluate()
+        return self
+
+    def predict_new_employee(self, new_employee):
+        new_employee_df = pd.DataFrame([new_employee])
+        # TODO: Implement missing logic
+        new_employee_df=pd.get_dummies(new_employee_df)
+        new_employee_df = new_employee_df.reindex(columns=self.feature_columns, fill_value=0)
+        # TODO: Implement missing logic
+        new_employee_scaled=self.scaler.transform(new_employee_df)
+        label = int(self.clf.predict(new_employee_scaled)[0])
+        probability = float(self.clf.predict_proba(new_employee_scaled)[0][1])
+        print(
+            f"Predicted attrition for the given employee: {label} "
+            f"(probability={probability:.2%})"
+        )
+        return label, probability
+
+
+def main():
+    processor = AttritionDataProcessor(DEFAULT_CSV_PATH)
+    X, y = processor.prepare()
+
+    model = AttritionModel(test_size=0.2, random_state=1)
+    model.fit(X, y)
+
+    new_employee_1 = {
+        'years_at_company': 1,
+        'monthly_income_k': 3,
+        'num_projects': 6,
+        'avg_weekly_hours': 65,
+        'num_promotions': 0,
+        'num_trainings': 0,
+        'works_overtime': 1,
+        'remote_worker': 0,
+        'has_stock_options': 0,
+        'high_travel': 1,
+        'recent_manager_change': 1,
+    }
+    model.predict_new_employee(new_employee_1)
+
+    new_employee_2 = {
+        'years_at_company': 12,
+        'monthly_income_k': 18,
+        'num_projects': 3,
+        'avg_weekly_hours': 40,
+        'num_promotions': 4,
+        'num_trainings': 5,
+        'works_overtime': 0,
+        'remote_worker': 1,
+        'has_stock_options': 1,
+        'high_travel': 0,
+        'recent_manager_change': 0,
+    }
+    model.predict_new_employee(new_employee_2)
+
+
+if __name__ == '__main__':
+    main()
